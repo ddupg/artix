@@ -206,6 +206,11 @@ async fn execute_clean_command(command: CleanCommand) -> CleanCommandResult {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    if command.kind == ProjectKind::Rust {
+        // Cargo can replay a transient rustc wrapper failure from target/.rustc_info.json.
+        cmd.env("CARGO_CACHE_RUSTC_INFO", "0");
+    }
+
     match cmd.output().await {
         Ok(output) => CleanCommandResult {
             command,
@@ -548,6 +553,33 @@ mod tests {
         assert_eq!(
             logged.canonicalize().unwrap(),
             project.canonicalize().unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_rust_clean_bypasses_cached_compiler_info() {
+        let dir = tempdir().unwrap();
+        let probe = |kind| CleanCommand {
+            kind,
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"printf '%s' "$CARGO_CACHE_RUSTC_INFO""#.into(),
+            ],
+            cwd: dir.path().to_path_buf(),
+        };
+        let summary = execute_clean_plan(CleanPlan {
+            project_root: dir.path().to_path_buf(),
+            commands: vec![probe(ProjectKind::Rust), probe(ProjectKind::Maven)],
+        })
+        .await;
+
+        assert!(summary.success());
+        assert_eq!(summary.results[0].stdout, "0");
+        assert_eq!(
+            summary.results[1].stdout,
+            std::env::var("CARGO_CACHE_RUSTC_INFO").unwrap_or_default()
         );
     }
 
